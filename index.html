@@ -44,6 +44,7 @@
   #walk.on{background:#D1495B}
   #gps{width:100%;margin-top:8px;font-size:18px;font-weight:700;padding:14px;border:0;border-radius:12px;background:#4B5BD6;color:#fff;cursor:pointer}
   #gps.on{background:#D1495B}
+  #align{width:100%;margin-top:8px;font-size:16px;font-weight:700;padding:10px;border:2px solid #13A89E;border-radius:12px;background:#fff;color:#0B2545;cursor:pointer}
   #demo,#nudge{width:100%;margin-top:8px;font-size:16px;font-weight:700;padding:10px;border:2px solid #C9D4E0;border-radius:12px;background:#fff;color:var(--navy);cursor:pointer}
   #live{margin-top:10px;font-size:18px;color:var(--navy);font-weight:700}
 </style></head><body style="margin:0">
@@ -66,6 +67,7 @@
     <button id="walk" type="button" hidden>&#128694; Walk with my phone</button>
     <button id="gps" type="button" hidden>&#128205; Use GPS (like Google Maps)</button>
     <button id="demo" type="button" hidden>&#9654; Demo walk (automatic)</button>
+    <button id="align" type="button" hidden>&#129517; Re-align: I am facing along the route</button>
     <button id="nudge" type="button" hidden>+5 m (if sensor does not work)</button>
     <div id="live"></div>
   </section>
@@ -279,11 +281,11 @@ window.DATA = {
   var cur = null, walk = { mode: null, on: false, raf: 0, t0: 0, pts: [], cum: [], total: 0, g: null, d: 0, steps: 0, base: 9.8, last: 0, high: false, got: false }, MULT = 6, STEP = 0.7;
   function resetButtons() {
     $("walk").className = ""; $("walk").innerHTML = "&#128694; Walk with my phone"; $("gps").className = ""; $("gps").innerHTML = "&#128205; Use GPS (like Google Maps)";
-    $("demo").innerHTML = "&#9654; Demo walk (automatic)"; $("nudge").hidden = true;
+    $("demo").innerHTML = "&#9654; Demo walk (automatic)"; $("nudge").hidden = true; $("align").hidden = true;
   }
   function stopWalk() {
     walk.on = false; walk.mode = null; clearTimeout(walk.raf);
-    window.removeEventListener("devicemotion", onMotion); if (walk.wid != null) { navigator.geolocation.clearWatch(walk.wid); walk.wid = null; }
+    window.removeEventListener("devicemotion", onMotion); window.removeEventListener("deviceorientationabsolute", onOri); window.removeEventListener("deviceorientation", onOri); if (walk.wid != null) { navigator.geolocation.clearWatch(walk.wid); walk.wid = null; }
     if (walk.g) { walk.g.remove(); walk.g = null; }
     resetButtons(); $("live").textContent = "";
     if (cur) drawRoute(cur);
@@ -319,7 +321,7 @@ window.DATA = {
     return false;
   }
   function stopWalkKeep() {   // arrived: stop listening but keep the dot and message
-    walk.on = false; clearTimeout(walk.raf); window.removeEventListener("devicemotion", onMotion); if (walk.wid != null) { navigator.geolocation.clearWatch(walk.wid); walk.wid = null; } resetButtons();
+    walk.on = false; clearTimeout(walk.raf); window.removeEventListener("devicemotion", onMotion); window.removeEventListener("deviceorientationabsolute", onOri); window.removeEventListener("deviceorientation", onOri); if (walk.wid != null) { navigator.geolocation.clearWatch(walk.wid); walk.wid = null; } resetButtons();
   }
   // demo: moves by itself
   function tick() {
@@ -344,21 +346,72 @@ window.DATA = {
     if (dev > 1.5 && !walk.high && now - walk.last > 320) { walk.high = true; walk.last = now; step(STEP); }
     else if (dev < 0.5) walk.high = false;
   }
+  // compass heading (degrees clockwise from north) of the direction the phone faces
+  function compassHeading(alpha, beta, gamma) {
+    if (Math.abs(beta) < 25) return (360 - alpha) % 360;           // phone held flat: top edge direction
+    var r = Math.PI / 180, x = beta * r, y = gamma * r, z = alpha * r;
+    var cY = Math.cos(y), cZ = Math.cos(z), sX = Math.sin(x), sY = Math.sin(y), sZ = Math.sin(z);
+    var Vx = -cZ * sY - sZ * sX * cY, Vy = -sZ * sY + cZ * sX * cY;
+    var hd = Math.atan(Vx / Vy);
+    if (Vy < 0) hd += Math.PI; else if (Vx < 0) hd += 2 * Math.PI;
+    return hd * 180 / Math.PI;
+  }
+  function onOri(e) {
+    var hd = null;
+    if (typeof e.webkitCompassHeading === "number") hd = e.webkitCompassHeading;
+    else if (e.absolute && e.alpha != null && e.beta != null) hd = compassHeading(e.alpha, e.beta, e.gamma || 0);
+    if (hd == null || isNaN(hd)) return;
+    walk.hc = hd;
+  }
+  // nearest point on the route: distance left to the gate, and the route direction there
+  function onRoute(x, y) {
+    var best = 1e9, along = 0, ang = 0;
+    for (var i = 1; i < walk.pts.length; i++) {
+      var P = walk.pts[i - 1], Q = walk.pts[i], vx = Q.x - P.x, vy = Q.y - P.y, L2 = vx * vx + vy * vy || 1;
+      var f = Math.max(0, Math.min(1, ((x - P.x) * vx + (y - P.y) * vy) / L2));
+      var dd = Math.hypot(x - (P.x + f * vx), y - (P.y + f * vy));
+      if (dd < best) { best = dd; along = walk.cum[i - 1] + f * (walk.cum[i] - walk.cum[i - 1]); ang = Math.atan2(vx, -vy) * 180 / Math.PI; }
+    }
+    return { left: Math.max(0, walk.total - along), ang: ang };
+  }
+  function realign() {   // "I am facing along the route now"
+    if (walk.hc == null) return;
+    walk.c0 = walk.hc; walk.th0 = onRoute(walk.x, walk.y).ang;
+  }
+  function showFree() {
+    [walk.dot, walk.ring].forEach(function (c) { c.setAttribute("cx", walk.x); c.setAttribute("cy", walk.y); });
+    walk.lab.setAttribute("x", walk.x + 18); walk.lab.setAttribute("y", walk.y - 16);
+    var o = onRoute(walk.x, walk.y);
+    if (o.left < 3) { $("live").textContent = "You have arrived at " + walk.pts[walk.pts.length - 1].name + "."; stopWalkKeep(); return; }
+    $("live").textContent = "Walking... " + Math.round(o.left) + " m left - " + walk.steps + " steps";
+  }
   function step(metres) {
     if (!walk.on || walk.mode !== "sensor") return;
     if (metres === STEP) walk.steps++;
-    walk.d = Math.min(walk.d + metres, walk.total);
+    if (walk.hc != null) {                       // free movement: follow the compass direction
+      if (walk.c0 == null) realign();
+      var hm = (walk.th0 + walk.hc - walk.c0) * Math.PI / 180, dm = metres / D.metersPerUnit;
+      walk.x = Math.max(0, Math.min(1000, walk.x + dm * Math.sin(hm)));
+      walk.y = Math.max(0, Math.min(620, walk.y - dm * Math.cos(hm)));
+      showFree(); return;
+    }
+    walk.d = Math.min(walk.d + metres, walk.total);   // no compass: follow the route
     setPos(walk.d);
   }
   function startSensor() {
     if (!cur) return; if (walk.g) stopWalk();
     var go = function () {
       prep("sensor");
-      $("walk").className = "on"; $("walk").innerHTML = "&#9632; Stop"; $("nudge").hidden = false;
+      walk.x = walk.pts[0].x; walk.y = walk.pts[0].y; walk.hc = null; walk.c0 = null; walk.th0 = onRoute(walk.x, walk.y).ang;
+      $("walk").className = "on"; $("walk").innerHTML = "&#9632; Stop"; $("nudge").hidden = false; $("align").hidden = false;
       window.addEventListener("devicemotion", onMotion);
-      setPos(0); $("live").textContent = "Start walking. The blue dot moves with each step you take.";
+      window.addEventListener("deviceorientationabsolute", onOri);
+      window.addEventListener("deviceorientation", onOri);
+      setPos(0); $("live").textContent = "Face the way the route starts and walk. The blue dot follows your steps and turns. Use Re-align if it points the wrong way.";
       setTimeout(function () { if (walk.on && walk.mode === "sensor" && !walk.got) $("live").textContent = "No motion sensor found on this device. Use the +5 m button, or try on a phone."; }, 2500);
     };
+    var DO = window.DeviceOrientationEvent;
+    if (DO && typeof DO.requestPermission === "function") { try { DO.requestPermission().catch(function () {}); } catch (x) {} }
     var DM = window.DeviceMotionEvent;
     if (DM && typeof DM.requestPermission === "function") {
       var answered = false;
@@ -403,7 +456,7 @@ window.DATA = {
   function update() {
     var out = $("result"), steps = $("steps");
     steps.innerHTML = "";
-    cur = null; if (walk.on || walk.g) stopWalk(); $("walk").hidden = true; $("demo").hidden = true; $("gps").hidden = true; $("nudge").hidden = true; $("live").textContent = "";
+    cur = null; if (walk.on || walk.g) stopWalk(); $("walk").hidden = true; $("demo").hidden = true; $("gps").hidden = true; $("nudge").hidden = true; $("align").hidden = true; $("live").textContent = "";
     if (!state.to) { out.innerHTML = "<b>Choose a gate or flight</b> to see your route."; drawRoute(null); return; }
     if (state.from === state.to) { out.innerHTML = "<b>You are already at " + nodes[state.to].name + ".</b>"; drawRoute(null); return; }
     var r = shortestPath(state.from, state.to, state.stepFree);
@@ -453,6 +506,7 @@ window.DATA = {
     $("gps").onclick = function () { if (walk.on && walk.mode === "gps") stopWalk(); else startGps(); };
     $("demo").onclick = function () { if (walk.on && walk.mode === "demo") stopWalk(); else startDemo(); };
     $("nudge").onclick = function () { step(5); };
+    $("align").onclick = function () { realign(); $("live").textContent = "Re-aligned. Keep walking the way the route goes."; };
     drawMap(); update();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
