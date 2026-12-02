@@ -42,6 +42,9 @@
   .hint{font-size:14px;color:var(--muted);margin-top:8px}
   #walk{width:100%;margin-top:12px;font-size:18px;font-weight:700;padding:14px;border:0;border-radius:12px;background:var(--teal);color:#fff;cursor:pointer}
   #walk.on{background:#D1495B}
+  #gps{width:100%;margin-top:8px;font-size:18px;font-weight:700;padding:14px;border:0;border-radius:12px;background:#4B5BD6;color:#fff;cursor:pointer}
+  #gps.on{background:#D1495B}
+  #demo,#nudge{width:100%;margin-top:8px;font-size:16px;font-weight:700;padding:10px;border:2px solid #C9D4E0;border-radius:12px;background:#fff;color:var(--navy);cursor:pointer}
   #live{margin-top:10px;font-size:18px;color:var(--navy);font-weight:700}
 </style></head><body style="margin:0">
 
@@ -60,7 +63,10 @@
   </section>
 
   <section class="card"><div id="result"></div>
-    <button id="walk" type="button" hidden>&#9654; Start walking</button>
+    <button id="walk" type="button" hidden>&#128694; Walk with my phone</button>
+    <button id="gps" type="button" hidden>&#128205; Use GPS (like Google Maps)</button>
+    <button id="demo" type="button" hidden>&#9654; Demo walk (automatic)</button>
+    <button id="nudge" type="button" hidden>+5 m (if sensor does not work)</button>
     <div id="live"></div>
   </section>
 
@@ -269,21 +275,25 @@ window.DATA = {
     var t = el("text", { x: A.x + 18, y: A.y - 16, "class": "me-label" }, gMarker); t.textContent = "You are here";
   }
 
-  // ---------- walking mode (moving "you are here" dot)
-  var cur = null, walk = { on: false, raf: 0, t0: 0, pts: [], cum: [], total: 0, g: null }, MULT = 6;
+  // ---------- walking mode: real (phone motion sensor) or demo (automatic)
+  var cur = null, walk = { mode: null, on: false, raf: 0, t0: 0, pts: [], cum: [], total: 0, g: null, d: 0, steps: 0, base: 9.8, last: 0, high: false, got: false }, MULT = 6, STEP = 0.7;
+  function resetButtons() {
+    $("walk").className = ""; $("walk").innerHTML = "&#128694; Walk with my phone"; $("gps").className = ""; $("gps").innerHTML = "&#128205; Use GPS (like Google Maps)";
+    $("demo").innerHTML = "&#9654; Demo walk (automatic)"; $("nudge").hidden = true;
+  }
   function stopWalk() {
-    walk.on = false; clearTimeout(walk.raf);
+    walk.on = false; walk.mode = null; clearTimeout(walk.raf);
+    window.removeEventListener("devicemotion", onMotion); if (walk.wid != null) { navigator.geolocation.clearWatch(walk.wid); walk.wid = null; }
     if (walk.g) { walk.g.remove(); walk.g = null; }
-    $("walk").className = ""; $("walk").innerHTML = "&#9654; Start walking"; $("live").textContent = "";
+    resetButtons(); $("live").textContent = "";
     if (cur) drawRoute(cur);
   }
-  function startWalk() {
-    if (!cur) return;
+  function prep(mode) {
     walk.pts = cur.path.map(function (id) { return nodes[id]; });
     walk.cum = [0];
     for (var i = 1; i < walk.pts.length; i++) walk.cum.push(walk.cum[i - 1] + dist(walk.pts[i - 1], walk.pts[i]));
     walk.total = walk.cum[walk.cum.length - 1];
-    walk.on = true; walk.t0 = 0;
+    walk.on = true; walk.mode = mode; walk.d = 0; walk.steps = 0; walk.t0 = 0; walk.got = false; walk.high = false; walk.base = 9.8;
     gMarker.innerHTML = "";
     var G = walk.pts[walk.pts.length - 1];
     el("circle", { cx: G.x, cy: G.y, r: 22, "class": "dest" }, gMarker);
@@ -291,13 +301,9 @@ window.DATA = {
     walk.dot = el("circle", { r: 11, "class": "me" }, walk.g);
     walk.ring = el("circle", { r: 22, "class": "pulse" }, walk.g);
     walk.lab = el("text", { "class": "me-label" }, walk.g); walk.lab.textContent = "You";
-    $("walk").className = "on"; $("walk").innerHTML = "&#9632; Stop";
-    walk.raf = setTimeout(function () { tick(Date.now()); }, 60);
   }
-  function tick(ts) {
-    if (!walk.on) return;
-    if (!walk.t0) walk.t0 = ts;
-    var d = Math.min((ts - walk.t0) / 1000 * D.walkSpeed * MULT, walk.total), i = 1;
+  function setPos(d) {
+    var i = 1;
     while (i < walk.cum.length - 1 && walk.cum[i] < d) i++;
     var A = walk.pts[i - 1], B = walk.pts[i], f = (d - walk.cum[i - 1]) / ((walk.cum[i] - walk.cum[i - 1]) || 1);
     var x = A.x + (B.x - A.x) * f, y = A.y + (B.y - A.y) * f;
@@ -305,17 +311,99 @@ window.DATA = {
     walk.lab.setAttribute("x", x + 18); walk.lab.setAttribute("y", y - 16);
     var left = walk.total - d, nx = null;
     for (var k = 1; k < walk.pts.length; k++) if (walk.cum[k] > d + 0.5 && walk.pts[k].type !== "junction") { nx = walk.pts[k]; break; }
-    if (left < 1) { $("live").textContent = "You have arrived at " + walk.pts[walk.pts.length - 1].name + "."; $("walk").className = ""; $("walk").innerHTML = "&#8635; Walk again"; walk.on = false; return; }
-    $("live").textContent = "Walking... " + Math.round(left) + " m left" + (nx ? " - next: " + nx.name : "") + "  (demo " + MULT + "x speed)";
-    walk.raf = setTimeout(function () { tick(Date.now()); }, 60);
+    if (left < 1) {
+      $("live").textContent = "You have arrived at " + walk.pts[walk.pts.length - 1].name + ".";
+      var m = walk.mode; stopWalkKeep(); return true;
+    }
+    $("live").textContent = "Walking... " + Math.round(left) + " m left" + (nx ? " - next: " + nx.name : "") + (walk.mode === "sensor" ? " - " + walk.steps + " steps" : " (demo " + MULT + "x speed)");
+    return false;
   }
-
-  // ---------- UI
+  function stopWalkKeep() {   // arrived: stop listening but keep the dot and message
+    walk.on = false; clearTimeout(walk.raf); window.removeEventListener("devicemotion", onMotion); if (walk.wid != null) { navigator.geolocation.clearWatch(walk.wid); walk.wid = null; } resetButtons();
+  }
+  // demo: moves by itself
+  function tick() {
+    if (!walk.on || walk.mode !== "demo") return;
+    var now = Date.now(); if (!walk.t0) walk.t0 = now;
+    var d = Math.min((now - walk.t0) / 1000 * D.walkSpeed * MULT, walk.total);
+    if (setPos(d)) return;
+    walk.raf = setTimeout(tick, 60);
+  }
+  function startDemo() {
+    if (!cur) return; if (walk.g) stopWalk();
+    prep("demo"); $("demo").innerHTML = "&#9632; Stop demo"; tick();
+  }
+  // real: each detected step moves the dot along the route
+  function onMotion(e) {
+    var a = e.accelerationIncludingGravity;
+    if (!a || a.x == null) return;
+    walk.got = true;
+    var m = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    walk.base = walk.base * 0.9 + m * 0.1;
+    var dev = m - walk.base, now = Date.now();
+    if (dev > 1.5 && !walk.high && now - walk.last > 320) { walk.high = true; walk.last = now; step(STEP); }
+    else if (dev < 0.5) walk.high = false;
+  }
+  function step(metres) {
+    if (!walk.on || walk.mode !== "sensor") return;
+    if (metres === STEP) walk.steps++;
+    walk.d = Math.min(walk.d + metres, walk.total);
+    setPos(walk.d);
+  }
+  function startSensor() {
+    if (!cur) return; if (walk.g) stopWalk();
+    var go = function () {
+      prep("sensor");
+      $("walk").className = "on"; $("walk").innerHTML = "&#9632; Stop"; $("nudge").hidden = false;
+      window.addEventListener("devicemotion", onMotion);
+      setPos(0); $("live").textContent = "Start walking. The blue dot moves with each step you take.";
+      setTimeout(function () { if (walk.on && walk.mode === "sensor" && !walk.got) $("live").textContent = "No motion sensor found on this device. Use the +5 m button, or try on a phone."; }, 2500);
+    };
+    var DM = window.DeviceMotionEvent;
+    if (DM && typeof DM.requestPermission === "function") {
+      var answered = false;
+      DM.requestPermission().then(function (s) { if (answered) return; answered = true; if (s === "granted") go(); else $("live").textContent = "Motion permission was denied. Allow motion access in Safari settings and try again."; })
+        .catch(function () { if (answered) return; answered = true; $("live").textContent = "Could not get motion permission. Open the page in Safari and try again."; });
+      setTimeout(function () { if (!answered) { answered = true; go(); } }, 1500);
+    } else go();
+  }
+  // GPS mode: dot follows real position (like Google Maps), starting from the chosen "You are here" point
+  function startGps() {
+    if (!cur) return; if (walk.g) stopWalk();
+    if (!navigator.geolocation) { $("live").textContent = "This browser has no GPS. Try Chrome or Safari on your phone."; return; }
+    prep("gps"); walk.o = null;
+    $("gps").className = "on"; $("gps").innerHTML = "&#9632; Stop GPS";
+    walk.acc = el("circle", { r: 11, fill: "#4B5BD6", "fill-opacity": 0.15, stroke: "#4B5BD6", "stroke-width": 1 }, walk.g);
+    walk.g.insertBefore(walk.acc, walk.g.firstChild);
+    var A = walk.pts[0]; walk.dot.setAttribute("cx", A.x); walk.dot.setAttribute("cy", A.y);
+    $("live").textContent = "Finding your GPS position... allow location access when asked.";
+    walk.wid = navigator.geolocation.watchPosition(function (p) {
+      var c = p.coords;
+      if (!walk.o) walk.o = { lat: c.latitude, lon: c.longitude };
+      var dx = (c.longitude - walk.o.lon) * 111320 * Math.cos(walk.o.lat * Math.PI / 180), dy = (c.latitude - walk.o.lat) * 110540;
+      var x = Math.max(0, Math.min(1000, A.x + dx / D.metersPerUnit)), y = Math.max(0, Math.min(620, A.y - dy / D.metersPerUnit));
+      [walk.dot, walk.ring, walk.acc].forEach(function (e) { e.setAttribute("cx", x); e.setAttribute("cy", y); });
+      walk.acc.setAttribute("r", Math.max(11, c.accuracy / D.metersPerUnit));
+      walk.lab.setAttribute("x", x + 18); walk.lab.setAttribute("y", y - 16);
+      // distance left: nearest point on the route
+      var best = 1e9, along = 0;
+      for (var i = 1; i < walk.pts.length; i++) {
+        var P = walk.pts[i - 1], Q = walk.pts[i], vx = Q.x - P.x, vy = Q.y - P.y, L2 = vx * vx + vy * vy || 1;
+        var f = Math.max(0, Math.min(1, ((x - P.x) * vx + (y - P.y) * vy) / L2));
+        var dd = Math.hypot(x - (P.x + f * vx), y - (P.y + f * vy));
+        if (dd < best) { best = dd; along = walk.cum[i - 1] + f * (walk.cum[i] - walk.cum[i - 1]); }
+      }
+      var left = Math.max(0, walk.total - along);
+      $("live").textContent = left < 3 ? "You have arrived at " + walk.pts[walk.pts.length - 1].name + "." : "GPS: " + Math.round(left) + " m left (accuracy +/- " + Math.round(c.accuracy) + " m)";
+    }, function (e) {
+      $("live").textContent = e.code === 1 ? "Location permission denied. Allow location for this site and try again." : "Could not get a GPS position. Indoors, GPS is weak. Try near a window or outdoors.";
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  }  // ---------- UI
   function fmt(sec) { var m = Math.round(sec / 60); return m < 1 ? "under 1 min" : m + " min"; }
   function update() {
     var out = $("result"), steps = $("steps");
     steps.innerHTML = "";
-    cur = null; if (walk.on || walk.g) stopWalk(); $("walk").hidden = true; $("live").textContent = "";
+    cur = null; if (walk.on || walk.g) stopWalk(); $("walk").hidden = true; $("demo").hidden = true; $("gps").hidden = true; $("nudge").hidden = true; $("live").textContent = "";
     if (!state.to) { out.innerHTML = "<b>Choose a gate or flight</b> to see your route."; drawRoute(null); return; }
     if (state.from === state.to) { out.innerHTML = "<b>You are already at " + nodes[state.to].name + ".</b>"; drawRoute(null); return; }
     var r = shortestPath(state.from, state.to, state.stepFree);
@@ -324,7 +412,7 @@ window.DATA = {
     out.innerHTML = "<span class='big'>" + fmt(r.seconds) + "</span> to <b>" + nodes[state.to].name + "</b> <span class='muted'>(" + Math.round(metres) + " m" + (state.stepFree ? ", step-free" : "") + ")</span>";
     directions(r).forEach(function (t) { var li = document.createElement("li"); li.textContent = t; steps.appendChild(li); });
     var li2 = document.createElement("li"); li2.className = "arrive"; li2.textContent = "You have arrived at " + nodes[state.to].name + "."; steps.appendChild(li2);
-    cur = r; $("walk").hidden = false;
+    cur = r; $("walk").hidden = false; $("demo").hidden = false; $("gps").hidden = false;
     drawRoute(r);
     window.__lastRoute = { seconds: r.seconds, path: r.path.join(">"), metres: Math.round(metres) };
   }
@@ -361,7 +449,10 @@ window.DATA = {
       $("flightinfo").textContent = f ? f.to + " at " + f.time + " - " + nodes[f.gate].name : "";
       if (f) { state.to = f.gate; gate.value = f.gate; update(); }
     };
-    $("walk").onclick = function () { if (walk.on) stopWalk(); else { if (walk.g) stopWalk(); startWalk(); } };
+    $("walk").onclick = function () { if (walk.on && walk.mode === "sensor") stopWalk(); else startSensor(); };
+    $("gps").onclick = function () { if (walk.on && walk.mode === "gps") stopWalk(); else startGps(); };
+    $("demo").onclick = function () { if (walk.on && walk.mode === "demo") stopWalk(); else startDemo(); };
+    $("nudge").onclick = function () { step(5); };
     drawMap(); update();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
