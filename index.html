@@ -1,0 +1,373 @@
+<!doctype html><html lang="en"><head><title>Airport Route Finder</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{--navy:#0B2545;--teal:#13A89E;--amber:#F4A259;--bg:#F3F6FA;--ink:#1B2B3C;--muted:#5B6B7C;--card:#fff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:Calibri,'Segoe UI',Arial,sans-serif;font-size:17px}
+  header{background:var(--navy);color:#fff;padding:14px max(16px,env(safe-area-inset-right,0px)) 14px max(16px,env(safe-area-inset-left,0px))}
+  header h1{margin:0;font-size:20px}
+  header small{opacity:.75}
+  main{max-width:900px;margin:0 auto;padding:12px max(16px,env(safe-area-inset-right,0px)) 40px max(16px,env(safe-area-inset-left,0px))}
+  .card{background:var(--card);border-radius:14px;padding:14px;margin-top:12px;box-shadow:0 2px 8px rgba(11,37,69,.12)}
+  label{display:block;font-weight:700;margin:10px 0 4px;color:var(--navy)}
+  select,input[type=text]{width:100%;font-size:18px;padding:12px;border:2px solid #C9D4E0;border-radius:10px;background:#fff}
+  .row>div{min-width:0}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:520px){.row{grid-template-columns:1fr}}
+  .toggle{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:18px}
+  .toggle input{width:24px;height:24px}
+  #result{font-size:19px}
+  .big{font-size:30px;font-weight:700;color:var(--teal)}
+  .muted{color:var(--muted)}
+  #flightinfo{color:var(--teal);font-weight:700;min-height:1.2em;margin-top:4px}
+  svg{width:100%;height:auto;display:block;background:#fff;border-radius:10px}
+  .area-label{font-size:21px;fill:#5B6B7C;font-weight:700}
+  .tiny{font-size:18px;fill:#D1495B;font-weight:700}
+  .link{stroke:#D6DEE8;stroke-width:3}
+  .link.stairs{stroke:#D1495B;stroke-width:3;stroke-dasharray:6 6}
+  .node{stroke:#fff;stroke-width:3;cursor:pointer}
+  .node.place{fill:#8FA6C0}
+  .node.gate{fill:#0B2545}
+  .gate-num{font-size:18px;fill:#fff;font-weight:700}
+  .route-bg{fill:none;stroke:#fff;stroke-width:14;stroke-linecap:round;stroke-linejoin:round}
+  .route{fill:none;stroke:#13A89E;stroke-width:8;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:14 12;animation:flow 1s linear infinite}
+  @keyframes flow{to{stroke-dashoffset:-26}}
+  .me{fill:#4B5BD6;stroke:#fff;stroke-width:4}
+  .pulse{fill:#4B5BD6;opacity:.25;animation:pulse 1.6s ease-out infinite;transform-box:fill-box;transform-origin:center}
+  @keyframes pulse{0%{transform:scale(.5);opacity:.5}100%{transform:scale(1.5);opacity:0}}
+  .me-label{font-size:21px;font-weight:700;fill:#4B5BD6;paint-order:stroke;stroke:#fff;stroke-width:4px}
+  .dest{fill:none;stroke:#F4A259;stroke-width:6}
+  ol{margin:8px 0 0;padding-left:24px}
+  li{margin:8px 0;line-height:1.35}
+  li.arrive{color:var(--teal);font-weight:700}
+  .hint{font-size:14px;color:var(--muted);margin-top:8px}
+  #walk{width:100%;margin-top:12px;font-size:18px;font-weight:700;padding:14px;border:0;border-radius:12px;background:var(--teal);color:#fff;cursor:pointer}
+  #walk.on{background:#D1495B}
+  #live{margin-top:10px;font-size:18px;color:var(--navy);font-weight:700}
+</style></head><body style="margin:0">
+
+<header><h1 id="title">Airport Route Finder</h1><small>Prototype with sample data</small></header>
+<main>
+  <section class="card">
+    <div class="row">
+      <div><label for="from">You are at</label><select id="from"></select></div>
+      <div><label for="gate">Go to gate</label><select id="gate"></select></div>
+    </div>
+    <label for="flight">Or type your flight number</label>
+    <input id="flight" type="text" list="flights" placeholder="e.g. DA214" autocomplete="off">
+    <datalist id="flights"></datalist>
+    <div id="flightinfo"></div>
+    <label class="toggle"><input id="stepfree" type="checkbox"> Step-free route (no stairs)</label>
+  </section>
+
+  <section class="card"><div id="result"></div>
+    <button id="walk" type="button" hidden>&#9654; Start walking</button>
+    <div id="live"></div>
+  </section>
+
+  <section class="card">
+    <svg id="map" viewBox="0 0 1000 620" role="img" aria-label="Airport floor plan with route"></svg>
+    <div class="hint">Tap a gate to choose it. Tap any other dot to set "You are here" (like scanning a QR code).</div>
+  </section>
+
+  <section class="card"><b>Directions</b><ol id="steps"></ol></section>
+</main>
+<script>
+﻿/* SAMPLE DATA - made up for the prototype. Replace with DAEP's real map, nodes and flights.
+   Map units: 1 unit = 0.2 m. Map size 1000 x 620. */
+window.DATA = {
+  "name": "Sample Airport (prototype)",
+  "metersPerUnit": 0.2,
+  "walkSpeed": 1.3,
+  "areas": [
+    {"x": 300, "y": 400, "w": 400, "h": 160, "label": "Check-in hall", "anchor": "start", "fill": "#E3EDF7"},
+    {"x": 420, "y": 320, "w": 160, "h": 70,  "label": "Security", "anchor": "start",      "fill": "#F6E9EB"},
+    {"x": 300, "y": 230, "w": 400, "h": 80,  "label": "Airside hub", "anchor": "start",   "fill": "#DCEFEF"},
+    {"x": 140, "y": 230, "w": 150, "h": 80,  "label": "Shops",         "fill": "#FCEBD7"},
+    {"x": 710, "y": 230, "w": 120, "h": 80,  "label": "Washrooms",     "fill": "#E6E9FA"},
+    {"x": 100, "y": 110, "w": 800, "h": 80,  "label": "Concourse", "anchor": "start",     "fill": "#EEF2F6"},
+    {"x": 130, "y": 20, "w": 100, "h": 70, "label": "Gate 1", "fill": "#FFFFFF"},
+    {"x": 250, "y": 20, "w": 100, "h": 70, "label": "Gate 2", "fill": "#FFFFFF"},
+    {"x": 370, "y": 20, "w": 100, "h": 70, "label": "Gate 3", "fill": "#FFFFFF"},
+    {"x": 530, "y": 20, "w": 100, "h": 70, "label": "Gate 4", "fill": "#FFFFFF"},
+    {"x": 650, "y": 20, "w": 100, "h": 70, "label": "Gate 5", "fill": "#FFFFFF"},
+    {"x": 770, "y": 20, "w": 100, "h": 70, "label": "Gate 6", "fill": "#FFFFFF"}
+  ],
+  "nodes": [
+    {"id": "ENT", "name": "Entrance",        "x": 500, "y": 570, "type": "place"},
+    {"id": "CHK", "name": "Check-in hall",   "x": 500, "y": 480, "type": "place"},
+    {"id": "SEC", "name": "Security",        "x": 500, "y": 355, "type": "place"},
+    {"id": "HUB", "name": "Airside hub",     "x": 500, "y": 270, "type": "place"},
+    {"id": "SHP", "name": "Shops",           "x": 215, "y": 270, "type": "place"},
+    {"id": "WC",  "name": "Washrooms",       "x": 770, "y": 270, "type": "place"},
+    {"id": "CNT", "name": "Concourse centre","x": 500, "y": 150, "type": "place"},
+    {"id": "J1",  "name": "Gate 1 corridor", "x": 180, "y": 150, "type": "junction"},
+    {"id": "J2",  "name": "Gate 2 corridor", "x": 300, "y": 150, "type": "junction"},
+    {"id": "J3",  "name": "Gate 3 corridor", "x": 420, "y": 150, "type": "junction"},
+    {"id": "J4",  "name": "Gate 4 corridor", "x": 580, "y": 150, "type": "junction"},
+    {"id": "J5",  "name": "Gate 5 corridor", "x": 700, "y": 150, "type": "junction"},
+    {"id": "J6",  "name": "Gate 6 corridor", "x": 820, "y": 150, "type": "junction"},
+    {"id": "G1", "name": "Gate 1", "x": 180, "y": 60, "type": "gate"},
+    {"id": "G2", "name": "Gate 2", "x": 300, "y": 60, "type": "gate"},
+    {"id": "G3", "name": "Gate 3", "x": 420, "y": 60, "type": "gate"},
+    {"id": "G4", "name": "Gate 4", "x": 580, "y": 60, "type": "gate"},
+    {"id": "G5", "name": "Gate 5", "x": 700, "y": 60, "type": "gate"},
+    {"id": "G6", "name": "Gate 6", "x": 820, "y": 60, "type": "gate"}
+  ],
+  "links": [
+    {"a": "ENT", "b": "CHK"},
+    {"a": "CHK", "b": "SEC"},
+    {"a": "SEC", "b": "HUB", "extra": 240, "note": "Security screening takes about 4 minutes (estimate)"},
+    {"a": "HUB", "b": "SHP"},
+    {"a": "HUB", "b": "WC"},
+    {"a": "HUB", "b": "CNT"},
+    {"a": "CNT", "b": "J3"}, {"a": "J3", "b": "J2"}, {"a": "J2", "b": "J1"},
+    {"a": "CNT", "b": "J4"}, {"a": "J4", "b": "J5"}, {"a": "J5", "b": "J6"},
+    {"a": "J1", "b": "G1"}, {"a": "J2", "b": "G2"}, {"a": "J3", "b": "G3"},
+    {"a": "J4", "b": "G4"}, {"a": "J5", "b": "G5"}, {"a": "J6", "b": "G6"},
+    {"a": "SHP", "b": "J2", "stairs": true, "note": "Take the stairs"},
+    {"a": "WC",  "b": "J5"}
+  ],
+  "flights": [
+    {"no": "DA101", "to": "Dubai",     "time": "10:15", "gate": "G3"},
+    {"no": "DA214", "to": "London",    "time": "11:40", "gate": "G6"},
+    {"no": "DA307", "to": "Singapore", "time": "12:05", "gate": "G1"},
+    {"no": "DA452", "to": "Mumbai",    "time": "13:20", "gate": "G2"},
+    {"no": "DA518", "to": "Doha",      "time": "14:00", "gate": "G5"},
+    {"no": "DA633", "to": "Paris",     "time": "15:10", "gate": "G4"}
+  ]
+};
+
+
+
+</script>
+<script>
+(function () {
+  "use strict";
+  var D = window.DATA, NS = "http://www.w3.org/2000/svg";
+  var nodes = {}; D.nodes.forEach(function (n) { nodes[n.id] = n; });
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { from: "ENT", to: null, stepFree: false };
+
+  // ---------- helpers
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) * D.metersPerUnit; }      // metres
+  function linkCost(l) { return dist(nodes[l.a], nodes[l.b]) / D.walkSpeed + (l.extra || 0); } // seconds
+  function el(name, attrs, parent) {
+    var e = document.createElementNS(NS, name);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+
+  // ---------- graph + shortest path (Dijkstra)
+  function buildAdj(stepFree) {
+    var adj = {};
+    D.nodes.forEach(function (n) { adj[n.id] = []; });
+    D.links.forEach(function (l) {
+      if (stepFree && l.stairs) return;
+      var c = linkCost(l);
+      adj[l.a].push({ to: l.b, cost: c, link: l });
+      adj[l.b].push({ to: l.a, cost: c, link: l });
+    });
+    return adj;
+  }
+  function shortestPath(from, to, stepFree) {
+    var adj = buildAdj(stepFree), best = {}, prev = {}, done = {};
+    D.nodes.forEach(function (n) { best[n.id] = Infinity; });
+    best[from] = 0;
+    for (;;) {
+      var u = null;
+      for (var id in best) if (!done[id] && (u === null || best[id] < best[u])) u = id;
+      if (u === null || best[u] === Infinity) break;
+      if (u === to) break;
+      done[u] = true;
+      adj[u].forEach(function (e) {
+        if (best[u] + e.cost < best[e.to]) { best[e.to] = best[u] + e.cost; prev[e.to] = { from: u, link: e.link }; }
+      });
+    }
+    if (best[to] === Infinity) return null;
+    var path = [to], links = [];
+    for (var c = to; c !== from; c = prev[c].from) { path.unshift(prev[c].from); links.unshift(prev[c].link); }
+    return { path: path, links: links, seconds: best[to] };
+  }
+
+  // ---------- turn-by-turn text
+  function turnWord(a, b, c) {
+    var ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+    var ang = Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy) * 180 / Math.PI; // + = right (screen y down)
+    if (Math.abs(ang) < 30) return "";
+    return ang > 0 ? "Turn right" : "Turn left";
+  }
+  function directions(r) {
+    var steps = [], acc = 0, note = null, p = r.path;
+    for (var i = 1; i < p.length; i++) {
+      var A = nodes[p[i - 1]], B = nodes[p[i]], l = r.links[i - 1];
+      acc += dist(A, B);
+      if (l.note) note = l.note;
+      var last = i === p.length - 1;
+      var turn = last ? "" : turnWord(A, B, nodes[p[i + 1]]);
+      var important = B.type !== "junction";
+      if (last || important || turn) {
+        var metres = Math.round(acc / 5) * 5 || 5;
+        steps.push({ text: "", metres: metres, to: B, turn: turn, note: note, last: last });
+        note = null; acc = 0;
+      }
+    }
+    // build sentences: "<turn from previous> walk N m to X"
+    var out = [], pendingTurn = "";
+    steps.forEach(function (s, idx) {
+      var verb = pendingTurn ? pendingTurn + " and walk" : "Walk";
+      var t = verb + " about " + s.metres + " m to " + s.to.name;
+      if (s.note) t += ". " + s.note;
+      out.push(t);
+      pendingTurn = s.turn;
+    });
+    return out;
+  }
+
+  // ---------- map drawing
+  var svg = $("map"), gRoute, gMarker, gNodes;
+  function drawMap() {
+    svg.innerHTML = "";
+    var gA = el("g", {}, svg);
+    D.areas.forEach(function (a) {
+      el("rect", { x: a.x, y: a.y, width: a.w, height: a.h, rx: 10, fill: a.fill, stroke: "#B8C7DA", "stroke-width": 2 }, gA);
+      var st = a.anchor === "start", small = a.h <= 70 && a.w <= 110;
+      var t = el("text", { x: st ? a.x + 14 : a.x + a.w / 2, y: small ? a.y + 22 : (a.h > 100 || st ? a.y + 26 : a.y + a.h - 10), "text-anchor": st ? "start" : "middle", "class": "area-label" }, gA);
+      t.textContent = a.label;
+    });
+    // links (thin guide lines, stairs dashed)
+    var gL = el("g", {}, svg);
+    D.links.forEach(function (l) {
+      var A = nodes[l.a], B = nodes[l.b];
+      el("line", { x1: A.x, y1: A.y, x2: B.x, y2: B.y, "class": l.stairs ? "link stairs" : "link" }, gL);
+    });
+    var s = D.links.filter(function (l) { return l.stairs; })[0];
+    if (s) { var m = el("text", { x: (nodes[s.a].x + nodes[s.b].x) / 2 + 36, y: (nodes[s.a].y + nodes[s.b].y) / 2, "class": "tiny" }, gL); m.textContent = "stairs"; }
+    el("text", { x: 500, y: 606, "text-anchor": "middle", "class": "area-label" }, svg).textContent = "Main entrance";
+    gRoute = el("g", {}, svg);
+    gNodes = el("g", {}, svg);
+    D.nodes.forEach(function (n) {
+      if (n.type === "junction") return;
+      var c = el("circle", { cx: n.x, cy: n.y, r: n.type === "gate" ? 14 : 10, "class": "node " + n.type, "data-id": n.id }, gNodes);
+      c.addEventListener("click", function () { tapNode(n.id); });
+      if (n.type === "gate") { var t = el("text", { x: n.x, y: n.y + 5, "text-anchor": "middle", "class": "gate-num" }, gNodes); t.textContent = n.id.slice(1); t.style.pointerEvents = "none"; }
+    });
+    gMarker = el("g", {}, svg);
+  }
+  function drawRoute(r) {
+    gRoute.innerHTML = ""; gMarker.innerHTML = "";
+    var A = nodes[state.from];
+    if (r) {
+      var pts = r.path.map(function (id) { return nodes[id].x + "," + nodes[id].y; }).join(" ");
+      el("polyline", { points: pts, "class": "route-bg" }, gRoute);
+      el("polyline", { points: pts, "class": "route" }, gRoute);
+      var G = nodes[r.path[r.path.length - 1]];
+      var pin = el("circle", { cx: G.x, cy: G.y, r: 22, "class": "dest" }, gMarker);
+    }
+    el("circle", { cx: A.x, cy: A.y, r: 22, "class": "pulse" }, gMarker);
+    el("circle", { cx: A.x, cy: A.y, r: 11, "class": "me" }, gMarker);
+    var t = el("text", { x: A.x + 18, y: A.y - 16, "class": "me-label" }, gMarker); t.textContent = "You are here";
+  }
+
+  // ---------- walking mode (moving "you are here" dot)
+  var cur = null, walk = { on: false, raf: 0, t0: 0, pts: [], cum: [], total: 0, g: null }, MULT = 6;
+  function stopWalk() {
+    walk.on = false; clearTimeout(walk.raf);
+    if (walk.g) { walk.g.remove(); walk.g = null; }
+    $("walk").className = ""; $("walk").innerHTML = "&#9654; Start walking"; $("live").textContent = "";
+    if (cur) drawRoute(cur);
+  }
+  function startWalk() {
+    if (!cur) return;
+    walk.pts = cur.path.map(function (id) { return nodes[id]; });
+    walk.cum = [0];
+    for (var i = 1; i < walk.pts.length; i++) walk.cum.push(walk.cum[i - 1] + dist(walk.pts[i - 1], walk.pts[i]));
+    walk.total = walk.cum[walk.cum.length - 1];
+    walk.on = true; walk.t0 = 0;
+    gMarker.innerHTML = "";
+    var G = walk.pts[walk.pts.length - 1];
+    el("circle", { cx: G.x, cy: G.y, r: 22, "class": "dest" }, gMarker);
+    walk.g = el("g", {}, svg);
+    walk.dot = el("circle", { r: 11, "class": "me" }, walk.g);
+    walk.ring = el("circle", { r: 22, "class": "pulse" }, walk.g);
+    walk.lab = el("text", { "class": "me-label" }, walk.g); walk.lab.textContent = "You";
+    $("walk").className = "on"; $("walk").innerHTML = "&#9632; Stop";
+    walk.raf = setTimeout(function () { tick(Date.now()); }, 60);
+  }
+  function tick(ts) {
+    if (!walk.on) return;
+    if (!walk.t0) walk.t0 = ts;
+    var d = Math.min((ts - walk.t0) / 1000 * D.walkSpeed * MULT, walk.total), i = 1;
+    while (i < walk.cum.length - 1 && walk.cum[i] < d) i++;
+    var A = walk.pts[i - 1], B = walk.pts[i], f = (d - walk.cum[i - 1]) / ((walk.cum[i] - walk.cum[i - 1]) || 1);
+    var x = A.x + (B.x - A.x) * f, y = A.y + (B.y - A.y) * f;
+    [walk.dot, walk.ring].forEach(function (c) { c.setAttribute("cx", x); c.setAttribute("cy", y); });
+    walk.lab.setAttribute("x", x + 18); walk.lab.setAttribute("y", y - 16);
+    var left = walk.total - d, nx = null;
+    for (var k = 1; k < walk.pts.length; k++) if (walk.cum[k] > d + 0.5 && walk.pts[k].type !== "junction") { nx = walk.pts[k]; break; }
+    if (left < 1) { $("live").textContent = "You have arrived at " + walk.pts[walk.pts.length - 1].name + "."; $("walk").className = ""; $("walk").innerHTML = "&#8635; Walk again"; walk.on = false; return; }
+    $("live").textContent = "Walking... " + Math.round(left) + " m left" + (nx ? " - next: " + nx.name : "") + "  (demo " + MULT + "x speed)";
+    walk.raf = setTimeout(function () { tick(Date.now()); }, 60);
+  }
+
+  // ---------- UI
+  function fmt(sec) { var m = Math.round(sec / 60); return m < 1 ? "under 1 min" : m + " min"; }
+  function update() {
+    var out = $("result"), steps = $("steps");
+    steps.innerHTML = "";
+    cur = null; if (walk.on || walk.g) stopWalk(); $("walk").hidden = true; $("live").textContent = "";
+    if (!state.to) { out.innerHTML = "<b>Choose a gate or flight</b> to see your route."; drawRoute(null); return; }
+    if (state.from === state.to) { out.innerHTML = "<b>You are already at " + nodes[state.to].name + ".</b>"; drawRoute(null); return; }
+    var r = shortestPath(state.from, state.to, state.stepFree);
+    if (!r) { out.innerHTML = "<b>No route found.</b> Try switching off step-free."; drawRoute(null); return; }
+    var metres = 0; r.path.forEach(function (id, i) { if (i) metres += dist(nodes[r.path[i - 1]], nodes[id]); });
+    out.innerHTML = "<span class='big'>" + fmt(r.seconds) + "</span> to <b>" + nodes[state.to].name + "</b> <span class='muted'>(" + Math.round(metres) + " m" + (state.stepFree ? ", step-free" : "") + ")</span>";
+    directions(r).forEach(function (t) { var li = document.createElement("li"); li.textContent = t; steps.appendChild(li); });
+    var li2 = document.createElement("li"); li2.className = "arrive"; li2.textContent = "You have arrived at " + nodes[state.to].name + "."; steps.appendChild(li2);
+    cur = r; $("walk").hidden = false;
+    drawRoute(r);
+    window.__lastRoute = { seconds: r.seconds, path: r.path.join(">"), metres: Math.round(metres) };
+  }
+  function tapNode(id) {
+    if (nodes[id].type === "gate") { state.to = id; $("gate").value = id; $("flight").value = ""; }
+    else { state.from = id; $("from").value = id; }
+    update();
+  }
+  function init() {
+    $("title").textContent = D.name;
+    var from = $("from"), gate = $("gate"), fl = $("flights");
+    D.nodes.filter(function (n) { return n.type === "place"; }).forEach(function (n) {
+      var o = document.createElement("option"); o.value = n.id; o.textContent = n.name; from.appendChild(o);
+    });
+    var og = document.createElement("option"); og.value = ""; og.textContent = "Choose a gate"; gate.appendChild(og);
+    D.nodes.filter(function (n) { return n.type === "gate"; }).forEach(function (n) {
+      var o = document.createElement("option"); o.value = n.id; o.textContent = n.name; gate.appendChild(o);
+    });
+    D.flights.forEach(function (f) {
+      var o = document.createElement("option"); o.value = f.no; o.label = f.to + " " + f.time + " - " + nodes[f.gate].name; fl.appendChild(o);
+    });
+    // URL parameters (this is what a QR code would carry)
+    var q = new URLSearchParams(location.search);
+    if (q.get("from") && nodes[q.get("from")]) state.from = q.get("from");
+    if (q.get("to") && nodes[q.get("to")]) state.to = q.get("to");
+    if (q.get("flight")) { var f = D.flights.filter(function (x) { return x.no === q.get("flight").toUpperCase(); })[0]; if (f) { state.to = f.gate; $("flight").value = f.no; } }
+    if (q.get("stepfree") === "1") state.stepFree = true;
+    from.value = state.from; gate.value = state.to || ""; $("stepfree").checked = state.stepFree;
+    from.onchange = function () { state.from = from.value; update(); };
+    gate.onchange = function () { state.to = gate.value || null; $("flight").value = ""; update(); };
+    $("stepfree").onchange = function () { state.stepFree = this.checked; update(); };
+    $("flight").oninput = function () {
+      var f = D.flights.filter(function (x) { return x.no === $("flight").value.trim().toUpperCase(); })[0];
+      $("flightinfo").textContent = f ? f.to + " at " + f.time + " - " + nodes[f.gate].name : "";
+      if (f) { state.to = f.gate; gate.value = f.gate; update(); }
+    };
+    $("walk").onclick = function () { if (walk.on) stopWalk(); else { if (walk.g) stopWalk(); startWalk(); } };
+    drawMap(); update();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+})();
+
+
+
+</script>
+</body></html>
